@@ -1,0 +1,8 @@
+services:
+  app:
+    build: .
+    ports:
+      - "18438:8080"
+    environment:
+      - PYTHONPATH=/app/src
+      - ORGAN_VOICING_DB=/tmp/organ_voicing.db

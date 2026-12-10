@@ -1,0 +1,72 @@
+{
+  "hall_id": "clairemont_abbey_chapel",
+  "cutoff_ts": 1731024000,
+  "policy_version": 1,
+  "records": [
+    {
+      "stop_id": "gedackt_8_positiv",
+      "division": "positiv",
+      "zone_id": "apside_center",
+      "survey_ts": 1731018000,
+      "rt60_sec": 2.15,
+      "wind_pressure_pa": 680.4,
+      "harmonic_brightness": 0.48,
+      "resonance_peak_db": 3.1,
+      "muted": false,
+      "is_padding": false,
+      "target_fit": 0.83
+    },
+    {
+      "stop_id": "octave_4_positiv",
+      "division": "positiv",
+      "zone_id": "apside_center",
+      "survey_ts": 1731018400,
+      "rt60_sec": 2.22,
+      "wind_pressure_pa": 692.1,
+      "harmonic_brightness": 0.72,
+      "resonance_peak_db": 4.6,
+      "muted": false,
+      "is_padding": false,
+      "target_fit": 0.85
+    },
+    {
+      "stop_id": "subbass_16_pedal",
+      "division": "pedal",
+      "zone_id": "gallery_east",
+      "survey_ts": 1731018800,
+      "rt60_sec": 2.48,
+      "wind_pressure_pa": 745.0,
+      "harmonic_brightness": 0.35,
+      "resonance_peak_db": 3.9,
+      "muted": false,
+      "is_padding": false,
+      "target_fit": 0.76
+    },
+    {
+      "stop_id": "krummhorn_8_positiv",
+      "division": "positiv",
+      "zone_id": "gallery_east",
+      "survey_ts": 1731019200,
+      "rt60_sec": 2.09,
+      "wind_pressure_pa": 710.5,
+      "harmonic_brightness": 0.87,
+      "resonance_peak_db": 6.8,
+      "muted": false,
+      "is_padding": false,
+      "target_fit": 0.80
+    },
+    {
+      "stop_id": "flutter_echo_defect_8",
+      "division": "great",
+      "zone_id": "crypt_alcove",
+      "survey_ts": 1731019600,
+      "rt60_sec": 9.80,
+      "wind_pressure_pa": 1150.0,
+      "harmonic_brightness": 0.97,
+      "resonance_peak_db": 34.5,
+      "muted": false,
+      "is_padding": false,
+      "target_fit": 0.12
+    }
+  ]
+}
