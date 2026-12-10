@@ -6,11 +6,12 @@ import hashlib
 import math
 import random
 import tracemalloc
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from organ_hall_voicing.echo_outlier_gate.service import evaluate_zone_shards
 from organ_hall_voicing.nave_acoustic_in.contracts import CausalWindowConfig, StopDivisionRecord
 from organ_hall_voicing.nave_acoustic_in.service import (
+    canonical_stop_key,
     filter_active_stops,
     partition_by_zone,
     slice_micro_batches,
@@ -23,7 +24,11 @@ from organ_hall_voicing.rank_pipe_reduce.service import (
     reduce_stop_features,
 )
 from organ_hall_voicing.reverb_stop_norm.contracts import AcousticMomentStats, NormalizedStopFeature
-from organ_hall_voicing.reverb_stop_norm.service import compute_shifted_moments, normalize_stop_division
+from organ_hall_voicing.reverb_stop_norm.service import (
+    compute_resonance_weights,
+    compute_shifted_moments,
+    normalize_stop_division,
+)
 from organ_hall_voicing.voicing_weight_acc.contracts import StalePolicyFenceError, VoicingWeights
 from organ_hall_voicing.voicing_weight_acc.service import MicroBatchVoicingAccumulator
 from .contracts import (
@@ -78,21 +83,44 @@ def _evaluate_chunks(
     ref_stats: tuple[AcousticMomentStats, AcousticMomentStats, AcousticMomentStats],
     hall_id: str,
     policy_version: int,
+    resonance_weight_by_key: Mapping[tuple[str, str, str, int], float] | None = None,
 ) -> ModeEvaluationSnapshot:
     acc = MicroBatchVoicingAccumulator(VoicingWeights(), policy_version=policy_version)
     all_features: list[NormalizedStopFeature] = []
-    chunk_summaries = []
-    for idx, chunk in enumerate(chunks):
-        norm = normalize_stop_division(chunk, reference_stats=ref_stats)
+    chunk_features: list[tuple[NormalizedStopFeature, ...]] = []
+    for chunk in chunks:
+        norm = normalize_stop_division(
+            chunk,
+            reference_stats=ref_stats,
+            resonance_weight_by_key=resonance_weight_by_key,
+        )
         if norm.features:
             all_features.extend(norm.features)
-            acc.accumulate_micro_batch(norm.features, policy_version=policy_version)
-            chunk_summaries.append(
-                reduce_stop_features(norm.features, f"{mode_name}:chunk_{idx:03d}", norm.features[0].zone_id, policy_version)
-            )
+            chunk_features.append(norm.features)
+
+    zone_summaries = build_zone_summaries(all_features, policy_version=policy_version)
+    gate = evaluate_zone_shards(
+        zone_summaries,
+        active_policy_version=policy_version,
+    )
+    attenuation_by_zone = {
+        verdict.zone_id: verdict.attenuation_factor for verdict in gate.verdicts
+    }
+    # Replay the original chunk grouping so accumulation fold order mirrors
+    # the execution mode under test; attenuation scales every zone gradient.
+    for features in chunk_features:
+        acc.accumulate_micro_batch(
+            features,
+            policy_version=policy_version,
+            attenuation_by_zone=attenuation_by_zone,
+        )
     step = acc.apply_accumulated_step(policy_version=policy_version)
-    gate = evaluate_zone_shards(build_zone_summaries(all_features, policy_version), active_policy_version=policy_version)
-    merged = merge_zone_summaries(chunk_summaries, hall_id=hall_id, policy_version=policy_version)
+    merged = merge_zone_summaries(
+        zone_summaries,
+        hall_id=hall_id,
+        policy_version=policy_version,
+        attenuation_by_shard=gate.attenuation_map,
+    )
     return ModeEvaluationSnapshot(
         mode_name=mode_name,
         active_stops=merged.active_stop_count,
@@ -100,6 +128,7 @@ def _evaluate_chunks(
         hall_mean_score=merged.hall_mean_score,
         weights_tuple=step.weights_after.as_tuple(),
         softmax_checksum=math.fsum(gate.softmax_weights.values()),
+        weight_total=merged.weight_pair.value,
     )
 
 
@@ -115,6 +144,13 @@ def run_parity_probe(
     cfg = CausalWindowConfig(cutoff_ts=cutoff_ts)
     clean = filter_active_stops(base, cfg, hall_id=hall_id)
     ref = _reference_hall_stats(clean.active_records)
+    hall_resonance_weights = compute_resonance_weights(
+        [r.resonance_peak_db for r in clean.active_records]
+    )
+    resonance_weight_by_key = {
+        canonical_stop_key(record): weight
+        for record, weight in zip(clean.active_records, hall_resonance_weights)
+    }
 
     single_s, _ = slice_micro_batches(base, cfg, 1, hall_id)
     micro_s, _ = slice_micro_batches(base, cfg, 3, hall_id)
@@ -131,18 +167,26 @@ def run_parity_probe(
     padded_s, _ = slice_micro_batches(padded, cfg, 5, hall_id)
 
     snapshots = (
-        _evaluate_chunks("full_batch", [clean.active_records], ref, hall_id, policy_version),
-        _evaluate_chunks("single_item", [s.records for s in single_s], ref, hall_id, policy_version),
-        _evaluate_chunks("micro_batch_3", [s.records for s in micro_s], ref, hall_id, policy_version),
-        _evaluate_chunks("shuffled_micro_4", [s.records for s in shuffled_s], ref, hall_id, policy_version),
-        _evaluate_chunks("multi_zone_rev", zone_chunks, ref, hall_id, policy_version),
-        _evaluate_chunks("padded_masked_future", [s.records for s in padded_s], ref, hall_id, policy_version),
+        _evaluate_chunks("full_batch", [clean.active_records], ref, hall_id, policy_version, resonance_weight_by_key),
+        _evaluate_chunks("single_item", [s.records for s in single_s], ref, hall_id, policy_version, resonance_weight_by_key),
+        _evaluate_chunks("micro_batch_3", [s.records for s in micro_s], ref, hall_id, policy_version, resonance_weight_by_key),
+        _evaluate_chunks("shuffled_micro_4", [s.records for s in shuffled_s], ref, hall_id, policy_version, resonance_weight_by_key),
+        _evaluate_chunks("multi_zone_rev", zone_chunks, ref, hall_id, policy_version, resonance_weight_by_key),
+        _evaluate_chunks("padded_masked_future", [s.records for s in padded_s], ref, hall_id, policy_version, resonance_weight_by_key),
     )
     base_snap = snapshots[0]
     max_s = max(abs(s.score_total - base_snap.score_total) for s in snapshots[1:])
     max_w = max(abs(bw - sw) for s in snapshots[1:] for bw, sw in zip(base_snap.weights_tuple, s.weights_tuple))
-    passed = max_s <= tolerance and max_w <= tolerance and all(s.active_stops == base_snap.active_stops for s in snapshots)
-    return ParityProbeReport(passed, tolerance, max_s, max_w, base_snap.mode_name, snapshots)
+    max_wp = max(abs(s.weight_total - base_snap.weight_total) for s in snapshots[1:])
+    passed = (
+        max_s <= tolerance
+        and max_w <= tolerance
+        and max_wp <= tolerance
+        and all(s.active_stops == base_snap.active_stops for s in snapshots)
+    )
+    return ParityProbeReport(
+        passed, tolerance, max_s, max_w, base_snap.mode_name, snapshots, max_wp
+    )
 
 
 def run_fault_replay_probe(cutoff_ts: int = 1730419200) -> FaultReplayReport:

@@ -15,6 +15,7 @@ from .contracts import (
     CommitNotFoundError,
     CommitReceipt,
     EchoHoldRecord,
+    HallSnapshot,
     IdempotencyConflictError,
     OrganRevisionRecord,
     PolicyFenceError,
@@ -180,6 +181,47 @@ class OrganWalRepository:
                 )
                 for r in rows
             ]
+
+    def get_hall_snapshot(self, hall_id: str) -> HallSnapshot:
+        """Read latest checkpoint, full revision ledger, and holds atomically.
+
+        The three SELECTs run inside one explicit read transaction so SQLite
+        pins a single WAL snapshot: a concurrent rollback or survey commit
+        can never make the returned ``latest`` checkpoint and the revision
+        history / isolation holds originate from different versions.
+        """
+        with self._lock:
+            self._conn.execute("BEGIN;")
+            try:
+                latest_row = self._conn.execute(
+                    "SELECT * FROM organ_revisions WHERE hall_id = ? AND status = 'ACTIVE' "
+                    "ORDER BY revision_id DESC LIMIT 1",
+                    (hall_id,),
+                ).fetchone()
+                revision_rows = self._conn.execute(
+                    "SELECT * FROM organ_revisions WHERE hall_id = ? ORDER BY revision_id ASC",
+                    (hall_id,),
+                ).fetchall()
+                hold_rows = self._conn.execute(
+                    "SELECT * FROM echo_holds WHERE hall_id = ? ORDER BY hold_id ASC",
+                    (hall_id,),
+                ).fetchall()
+                self._conn.execute("COMMIT;")
+            except Exception:
+                self._conn.execute("ROLLBACK;")
+                raise
+
+        latest = self._row_to_revision(latest_row) if latest_row is not None else None
+        revisions = [self._row_to_revision(row) for row in revision_rows]
+        holds = [
+            EchoHoldRecord(
+                int(r["hold_id"]), str(r["batch_key"]), str(r["hall_id"]), str(r["zone_id"]),
+                int(r["policy_version"]), str(r["reason"]), float(r["severity_score"]),
+                float(r["created_at"]),
+            )
+            for r in hold_rows
+        ]
+        return HallSnapshot(hall_id=hall_id, latest=latest, revisions=revisions, echo_holds=holds)
 
     def commit_batch(self, request: CommitBatchRequest) -> CommitReceipt:
         """Atomically commit a voicing batch with idempotency and optimistic fencing."""

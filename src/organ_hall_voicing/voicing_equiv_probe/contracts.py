@@ -15,6 +15,7 @@ class ModeEvaluationSnapshot:
     hall_mean_score: float
     weights_tuple: tuple[float, float, float, float]
     softmax_checksum: float
+    weight_total: float = 0.0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -24,6 +25,7 @@ class ModeEvaluationSnapshot:
             "hall_mean_score": self.hall_mean_score,
             "weights": list(self.weights_tuple),
             "softmax_checksum": self.softmax_checksum,
+            "weight_total": self.weight_total,
         }
 
 
@@ -37,6 +39,7 @@ class ParityProbeReport:
     max_weight_drift: float
     baseline_mode: str
     snapshots: tuple[ModeEvaluationSnapshot, ...]
+    max_weight_pair_drift: float = 0.0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -44,6 +47,7 @@ class ParityProbeReport:
             "tolerance": self.tolerance,
             "max_score_drift": self.max_score_drift,
             "max_weight_drift": self.max_weight_drift,
+            "max_weight_pair_drift": self.max_weight_pair_drift,
             "baseline_mode": self.baseline_mode,
             "snapshots": [s.to_dict() for s in self.snapshots],
         }

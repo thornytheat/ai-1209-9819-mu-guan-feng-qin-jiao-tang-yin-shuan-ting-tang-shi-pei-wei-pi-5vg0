@@ -49,7 +49,7 @@ Responses:
 - `409 Conflict`: Optimistic concurrency revision mismatch, stale `policy_version`, or `batch_key` payload digest collision.
 
 ### `GET /api/v1/voicing/revisions?hall_id=<hall_id>`
-Returns `200 OK` with `latest`, `revisions`, and `echo_holds`.
+Returns `200 OK` with `latest`, `revisions`, and `echo_holds`. All three collections are read from one SQLite snapshot transaction, so a concurrent rollback or commit cannot mix the active tuning checkpoint (`weights_json` plus score/weight pairs) with a different revision ledger or isolation holds.
 
 ### `POST /api/v1/voicing/retract`
 Request JSON: `{"hall_id": "...", "batch_key": "...", "reason": "late_zone_retraction"}`.

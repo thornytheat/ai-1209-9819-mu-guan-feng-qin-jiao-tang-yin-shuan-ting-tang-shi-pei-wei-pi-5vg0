@@ -74,6 +74,29 @@ class EchoHoldRecord:
 
 
 @dataclass(frozen=True)
+class HallSnapshot:
+    """Point-in-time coherent read of one hall's checkpoint, ledger, and holds.
+
+    All three collections are read inside a single SQLite read transaction so
+    concurrent rollback/commit writers cannot mix an ``latest`` checkpoint from
+    one version with revision history or isolation holds from another.
+    """
+
+    hall_id: str
+    latest: OrganRevisionRecord | None
+    revisions: list[OrganRevisionRecord]
+    echo_holds: list[EchoHoldRecord]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "hall_id": self.hall_id,
+            "latest": self.latest.to_dict() if self.latest is not None else None,
+            "revisions": [r.to_dict() for r in self.revisions],
+            "echo_holds": [h.to_dict() for h in self.echo_holds],
+        }
+
+
+@dataclass(frozen=True)
 class CommitBatchRequest:
     """Atomic commit payload for a hall voicing batch."""
 

@@ -14,6 +14,7 @@ from organ_hall_voicing.nave_acoustic_in.contracts import (
     StopDivisionRecord,
 )
 from organ_hall_voicing.nave_acoustic_in.service import (
+    canonical_stop_key,
     filter_active_stops,
     slice_micro_batches,
 )
@@ -25,6 +26,7 @@ from organ_hall_voicing.rank_pipe_reduce.service import (
 )
 from organ_hall_voicing.reverb_stop_norm.contracts import ResonanceScaleConfig
 from organ_hall_voicing.reverb_stop_norm.service import (
+    compute_resonance_weights,
     compute_shifted_moments,
     normalize_stop_division,
 )
@@ -136,6 +138,17 @@ class OrganVoicingPipeline:
                 compute_shifted_moments([r.wind_pressure_pa for r in clean.active_records], "wind_pressure_pa"),
                 compute_shifted_moments([r.harmonic_brightness for r in clean.active_records], "harmonic_brightness"),
             )
+            # Hall-global resonance weights computed once over the causally
+            # valid stops so every micro-batch sees the same per-stop weight
+            # regardless of slicing, shuffle order, or batch size.
+            hall_resonance_weights = compute_resonance_weights(
+                [r.resonance_peak_db for r in clean.active_records],
+                temperature=self._scale_config.resonance_temperature,
+            )
+            resonance_weight_by_key = {
+                canonical_stop_key(record): weight
+                for record, weight in zip(clean.active_records, hall_resonance_weights)
+            }
 
             all_features = []
             for sl in slices:
@@ -143,6 +156,7 @@ class OrganVoicingPipeline:
                     sl.records,
                     config=self._scale_config,
                     reference_stats=ref_stats,
+                    resonance_weight_by_key=resonance_weight_by_key,
                 )
                 all_features.extend(bundle.features)
 
@@ -163,12 +177,23 @@ class OrganVoicingPipeline:
                 policy_version=pol_ver,
                 attenuation_by_shard=gate_decision.attenuation_map,
             )
+            # Per-zone decay factors must shape the learned voicing weights as
+            # well as the ledger score/weight pairs; a quarantined zone has
+            # factor 0 and its features are already excluded above.
+            attenuation_by_zone = {
+                verdict.zone_id: verdict.attenuation_factor
+                for verdict in gate_decision.verdicts
+            }
 
             # Accumulate surviving features in canonical micro-batches before stepping.
             chunk_size = max(1, int(micro_batch_size))
             for start in range(0, len(surviving_features), chunk_size):
                 chunk = surviving_features[start : start + chunk_size]
-                acc.accumulate_micro_batch(chunk, policy_version=pol_ver)
+                acc.accumulate_micro_batch(
+                    chunk,
+                    policy_version=pol_ver,
+                    attenuation_by_zone=attenuation_by_zone,
+                )
             step_receipt = acc.apply_accumulated_step(policy_version=pol_ver)
 
             zone_scope = ",".join(sorted(surviving_zones)) if surviving_zones else "none"
@@ -223,16 +248,23 @@ class OrganVoicingPipeline:
             }
 
     def get_revisions(self, hall_id: str) -> dict[str, Any]:
-        """Return active checkpoint, revision ledger, and echo holds for a hall."""
+        """Return active checkpoint, revision ledger, and echo holds for a hall.
+
+        All collections are served from one repository snapshot transaction so
+        a concurrent rollback or new survey cannot expose isolation conclusions
+        and tuning results from different versions.
+        """
         with self._lock:
-            latest = self._repo.get_latest_revision(hall_id, auto_init=True)
-            revisions = self._repo.list_revisions(hall_id)
-            holds = self._repo.list_echo_holds(hall_id)
+            snapshot = self._repo.get_hall_snapshot(hall_id)
+            if snapshot.latest is None:
+                self._repo.ensure_hall(hall_id)
+                snapshot = self._repo.get_hall_snapshot(hall_id)
+            assert snapshot.latest is not None
             return {
                 "hall_id": hall_id,
-                "latest": latest.to_dict(),
-                "revisions": [r.to_dict() for r in revisions],
-                "echo_holds": [h.to_dict() for h in holds],
+                "latest": snapshot.latest.to_dict(),
+                "revisions": [r.to_dict() for r in snapshot.revisions],
+                "echo_holds": [h.to_dict() for h in snapshot.echo_holds],
             }
 
     def rollback_hall(self, hall_id: str, target_revision_id: int) -> dict[str, Any]:

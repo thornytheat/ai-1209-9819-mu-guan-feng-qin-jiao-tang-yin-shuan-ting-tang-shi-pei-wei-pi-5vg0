@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from organ_hall_voicing.nave_acoustic_in.contracts import StopDivisionRecord
 from .contracts import (
@@ -157,12 +157,18 @@ def normalize_stop_division(
         AcousticMomentStats, AcousticMomentStats, AcousticMomentStats
     ]
     | None = None,
+    resonance_weight_by_key: Mapping[tuple[str, str, str, int], float] | None = None,
 ) -> DivisionNormBundle:
     """Align active organ stop measurements while completely isolating masked rows.
 
     When reference_stats is provided (for instance from a global hall baseline),
     each micro-batch uses the same shift/scale statistics so single-item and
     micro-batch normalization remain exact matches to full-batch normalization.
+
+    When ``resonance_weight_by_key`` is provided it supplies hall-global,
+    partition-independent resonance weights keyed by the canonical stop key;
+    otherwise resonance weights are normalized inside this call (legacy
+    per-batch behavior).
     """
     cfg = config or ResonanceScaleConfig()
     active: list[StopDivisionRecord] = []
@@ -204,10 +210,21 @@ def normalize_stop_division(
             masked_skipped=masked_skipped,
         )
 
-    res_weights = compute_resonance_weights(
-        [r.resonance_peak_db for r in active],
-        temperature=cfg.resonance_temperature,
-    )
+    if resonance_weight_by_key is not None:
+        # Hall-global resonance weighting: identical for every partition,
+        # shuffle order, or micro-batch size so the weight channel keeps the
+        # same strict invariance as the score channel.
+        res_weights = tuple(
+            float(resonance_weight_by_key[_canonical_record_key(rec)])
+            for rec in active
+        )
+        if any(not math.isfinite(w) or w < 0.0 for w in res_weights):
+            raise ValueError("Hall-global resonance weights must be finite and non-negative")
+    else:
+        res_weights = compute_resonance_weights(
+            [r.resonance_peak_db for r in active],
+            temperature=cfg.resonance_temperature,
+        )
 
     normalized: list[NormalizedStopFeature] = []
     for rec, res_w in zip(active, res_weights):

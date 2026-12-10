@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Iterable, Sequence
+from typing import Mapping, Iterable, Sequence
 
 from organ_hall_voicing.rank_pipe_reduce.contracts import CompensatedPair
 from organ_hall_voicing.rank_pipe_reduce.service import add_scalar
@@ -111,8 +111,18 @@ class MicroBatchVoicingAccumulator:
         features: Iterable[NormalizedStopFeature],
         policy_version: int,
         sample_weight: float = 1.0,
+        attenuation_by_zone: Mapping[str, float] | None = None,
     ) -> int:
-        """Fold one micro-batch of stop features into compensated gradient pairs."""
+        """Fold one micro-batch of stop features into compensated gradient pairs.
+
+        ``attenuation_by_zone`` carries the echo gate's per-zone attenuation
+        factor (``1.0`` nominal, ``0.0`` quarantined, intermediate for
+        moderate drift). Each stop's gradient is multiplied by its zone factor
+        so a moderate decay reshapes the committed voicing weights, not only
+        the ledger score/weight totals. The fold order is canonical and the
+        pairs are compensated, so arbitrary micro-batch splits and shuffled
+        arrival orders produce identical weights.
+        """
         if policy_version != self._policy_version:
             raise StalePolicyFenceError(
                 expected_policy=self._policy_version,
@@ -124,8 +134,19 @@ class MicroBatchVoicingAccumulator:
         ordered = sorted(features, key=lambda item: item.canonical_key())
         added = 0
         for feat in ordered:
+            zone_factor = 1.0
+            if attenuation_by_zone is not None:
+                zone_factor = float(attenuation_by_zone.get(feat.zone_id, 1.0))
+            if not math.isfinite(zone_factor) or zone_factor < 0.0:
+                raise ValueError(
+                    f"Attenuation factor for zone '{feat.zone_id}' must be finite and non-negative"
+                )
+            # A quarantined zone contributes no gradient mass; its stops are
+            # still counted for sample accounting symmetry with the unweighted
+            # path. The pipeline already excludes factor-0 features.
+            effective_weight = sample_weight * zone_factor
             pred = score_stop_with_weights(feat, self._weights)
-            error = (pred - feat.target_fit) * sample_weight
+            error = (pred - feat.target_fit) * effective_weight
             grads = (
                 error * feat.rt60_z,
                 error * feat.pressure_z,
